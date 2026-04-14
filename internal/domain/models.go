@@ -43,7 +43,7 @@ func (m OpenRouterModel) IsTextModel() bool {
 // Message adalah satu pesan dalam percakapan chat
 type Message struct {
 	Role    string `json:"role" example:"user"`
-	Content string `json:"content" example:"Halo OniRoute!"`
+	Content string `json:"content" example:"Halo, Kamu Siapa?"`
 	Name    string `json:"name,omitempty"`
 }
 
@@ -53,7 +53,7 @@ type ChatCompletionRequest struct {
 	Model    string        `json:"model,omitempty" example:"auto"`
 	Messages []interface{} `json:"messages,omitempty" swaggertype:"array,object"`
 	Stream   *bool         `json:"stream,omitempty" example:"false"`
-	
+
 	// Menyimpan sisa payload yang tidak dipetakan ke struct
 	UnknownFields map[string]interface{} `json:"-"`
 }
@@ -65,6 +65,12 @@ type SwaggerChatRequest struct {
 	Stream   bool      `json:"stream" example:"false"`
 }
 
+// SwaggerEmbeddingsRequest digunakan HANYA untuk tampilan dokumentasi antarmuka Swagger
+type SwaggerEmbeddingsRequest struct {
+	Model string `json:"model" example:"text-embedding-3-small"`
+	Input string `json:"input" example:"Teks yang ingin diubah menjadi vektor embedding"`
+}
+
 // UnmarshalJSON custom unmarshaler untuk menjaga tipe data asli sekaligus menangkap unmapped properties
 func (c *ChatCompletionRequest) UnmarshalJSON(data []byte) error {
 	// Alias untuk menghindari rekursi tak terbatas
@@ -73,17 +79,17 @@ func (c *ChatCompletionRequest) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	
+
 	// Tangkap semua field ke dalam map
 	if err := json.Unmarshal(data, &c.UnknownFields); err != nil {
 		return err
 	}
-	
+
 	// Hapus field yang sudah dipetakan ke struct agar tidak redundan saat re-marshal
 	delete(c.UnknownFields, "model")
 	delete(c.UnknownFields, "messages")
 	delete(c.UnknownFields, "stream")
-	
+
 	return nil
 }
 
@@ -91,23 +97,23 @@ func (c *ChatCompletionRequest) UnmarshalJSON(data []byte) error {
 func (c *ChatCompletionRequest) MarshalJSON() ([]byte, error) {
 	type Alias ChatCompletionRequest
 	aux := &struct{ *Alias }{Alias: (*Alias)(c)}
-	
+
 	// Marshal struct ke JSON
 	b, err := json.Marshal(aux)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Unmarshal lagi ke map untuk menggabungkan dengan field yang tidak diketahui
 	var m map[string]interface{}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, err
 	}
-	
+
 	for k, v := range c.UnknownFields {
 		m[k] = v
 	}
-	
+
 	return json.Marshal(m)
 }
 

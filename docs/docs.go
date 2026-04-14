@@ -97,8 +97,7 @@ const docTemplate = `{
                         "in": "body",
                         "required": true,
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/domain.SwaggerEmbeddingsRequest"
                         }
                     }
                 ],
@@ -201,7 +200,7 @@ const docTemplate = `{
             "properties": {
                 "content": {
                     "type": "string",
-                    "example": "Halo OniRoute!"
+                    "example": "Halo, Kamu Siapa?"
                 },
                 "name": {
                     "type": "string"
@@ -262,6 +261,19 @@ const docTemplate = `{
                 "stream": {
                     "type": "boolean",
                     "example": false
+                }
+            }
+        },
+        "domain.SwaggerEmbeddingsRequest": {
+            "type": "object",
+            "properties": {
+                "input": {
+                    "type": "string",
+                    "example": "Teks yang ingin diubah menjadi vektor embedding"
+                },
+                "model": {
+                    "type": "string",
+                    "example": "text-embedding-3-small"
                 }
             }
         },

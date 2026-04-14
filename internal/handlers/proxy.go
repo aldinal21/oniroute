@@ -200,7 +200,7 @@ func (h *ProxyHandler) serveReverseProxy(w http.ResponseWriter, r *http.Request,
 // @Accept json
 // @Produce json
 // @Param X-Provider header string false "Provider name (openrouter, groq)"
-// @Param body body map[string]interface{} true "OpenAI Embeddings Request Body"
+// @Param body body domain.SwaggerEmbeddingsRequest true "OpenAI Embeddings Request Body"
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/embeddings [post]
 func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {

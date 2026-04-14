@@ -29,7 +29,7 @@ definitions:
   domain.Message:
     properties:
       content:
-        example: Halo OniRoute!
+        example: Halo, Kamu Siapa?
         type: string
       name:
         type: string
@@ -71,6 +71,15 @@ definitions:
       stream:
         example: false
         type: boolean
+    type: object
+  domain.SwaggerEmbeddingsRequest:
+    properties:
+      input:
+        example: Teks yang ingin diubah menjadi vektor embedding
+        type: string
+      model:
+        example: text-embedding-3-small
+        type: string
     type: object
   domain.Usage:
     properties:
@@ -140,8 +149,7 @@ paths:
         name: body
         required: true
         schema:
-          additionalProperties: true
-          type: object
+          $ref: '#/definitions/domain.SwaggerEmbeddingsRequest'
       produces:
       - application/json
       responses:
