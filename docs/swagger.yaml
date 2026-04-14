@@ -1,0 +1,155 @@
+basePath: /
+definitions:
+  domain.ChatCompletionChoice:
+    properties:
+      finish_reason:
+        description: Kadang null
+      index:
+        type: integer
+      message:
+        $ref: '#/definitions/domain.Message'
+    type: object
+  domain.ChatCompletionResponse:
+    properties:
+      choices:
+        items:
+          $ref: '#/definitions/domain.ChatCompletionChoice'
+        type: array
+      created:
+        type: integer
+      id:
+        type: string
+      model:
+        type: string
+      object:
+        type: string
+      usage:
+        $ref: '#/definitions/domain.Usage'
+    type: object
+  domain.Message:
+    properties:
+      content:
+        example: Halo OniRoute!
+        type: string
+      name:
+        type: string
+      role:
+        example: user
+        type: string
+    type: object
+  domain.ModelItem:
+    properties:
+      created:
+        type: integer
+      id:
+        type: string
+      name:
+        type: string
+      object:
+        type: string
+      owned_by:
+        type: string
+    type: object
+  domain.ModelListResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/domain.ModelItem'
+        type: array
+      object:
+        type: string
+    type: object
+  domain.SwaggerChatRequest:
+    properties:
+      messages:
+        items:
+          $ref: '#/definitions/domain.Message'
+        type: array
+      model:
+        example: auto
+        type: string
+      stream:
+        example: false
+        type: boolean
+    type: object
+  domain.Usage:
+    properties:
+      completion_tokens:
+        type: integer
+      prompt_tokens:
+        type: integer
+      total_tokens:
+        type: integer
+    type: object
+host: localhost:8080
+info:
+  contact: {}
+  description: AI Proxy Gateway with dynamic model filtering and OpenAI compatibility.
+  title: OniRoute Gateway API
+  version: "1.0"
+paths:
+  /ping:
+    get:
+      responses:
+        "200":
+          description: OniRoute Online
+          schema:
+            type: string
+      summary: Health Check
+      tags:
+      - system
+  /v1/chat/completions:
+    post:
+      consumes:
+      - application/json
+      description: Proxy chat requests to various AI providers with model aliasing
+        (auto, free, cheap)
+      parameters:
+      - description: Provider name (openrouter, groq)
+        in: header
+        name: X-Provider
+        type: string
+      - description: OpenAI Chat Request Body
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/domain.SwaggerChatRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.ChatCompletionResponse'
+      summary: OpenAI Chat Completions Proxy
+      tags:
+      - completions
+  /v1/models:
+    get:
+      description: List of models for OpenAI clients with pricing info
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain.ModelListResponse'
+      summary: OpenAI Compatible Models List
+      tags:
+      - models
+  /v1/models/oni:
+    get:
+      description: Get newest free and cheap models from OpenRouter
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: List Filtered Models (Oni Format)
+      tags:
+      - models
+swagger: "2.0"
