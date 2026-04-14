@@ -1,0 +1,19 @@
+# Ignore Environment Variables & Secrets
+.env
+
+# Ignore Compiled Executables
+oniroute.exe
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Ignore Logs and Test files
+*.log
+test.json
+test_marshal.go
+
+# Ignore IDE / OS settings
+.vscode/
+.idea/
+.DS_Store
