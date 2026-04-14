@@ -36,6 +36,7 @@ func NewServer(cfg *config.Config, svc domain.ModelService, handler *handlers.Pr
 	// API Routes
 	e.GET("/ping", handler.HealthCheck)
 	e.POST("/v1/chat/completions", handler.OniProxyHandler)
+	e.POST("/v1/embeddings", handler.OniEmbeddingsHandler)
 	e.GET("/v1/models", handler.OpenAIModels)
 	e.GET("/v1/models/oni", handler.GetModels)
 	e.GET("/swagger/*", echoSwagger.WrapHandler)

@@ -193,6 +193,43 @@ func (h *ProxyHandler) serveReverseProxy(w http.ResponseWriter, r *http.Request,
 	proxy.ServeHTTP(w, r)
 }
 
+// OniEmbeddingsHandler handles embeddings requests by bypassing to the selected provider
+// @Summary OpenAI Embeddings Proxy
+// @Description Proxy embeddings requests to various AI providers
+// @Tags embeddings
+// @Accept json
+// @Produce json
+// @Param X-Provider header string false "Provider name (openrouter, groq)"
+// @Param body body map[string]interface{} true "OpenAI Embeddings Request Body"
+// @Success 200 {object} map[string]interface{}
+// @Router /v1/embeddings [post]
+func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
+	r := c.Request()
+	w := c.Response().Writer
+
+	providerName := r.Header.Get("X-Provider")
+	if providerName == "" {
+		providerName = "openrouter"
+	}
+
+	providers := map[string]struct {
+		BaseURL string
+		APIKey  string
+	}{
+		"openrouter": {BaseURL: h.Config.OpenRouterBaseURL, APIKey: h.Config.OpenRouterAPIKey},
+		"groq":       {BaseURL: h.Config.GroqBaseURL, APIKey: h.Config.GroqAPIKey},
+	}
+
+	selected, exists := providers[providerName]
+	if !exists {
+		slog.Warn("Unsupported provider requested for embeddings", "provider", providerName)
+		return SendOpenAIError(c, http.StatusBadRequest, "Provider not supported", "invalid_request_error")
+	}
+
+	h.serveReverseProxy(w, r, selected.BaseURL, selected.APIKey, providerName)
+	return nil
+}
+
 // OpenAIModels returns models in standard OpenAI format
 // @Summary OpenAI Compatible Models List
 // @Description List of models for OpenAI clients with pricing info

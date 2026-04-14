@@ -125,6 +125,34 @@ paths:
       summary: OpenAI Chat Completions Proxy
       tags:
       - completions
+  /v1/embeddings:
+    post:
+      consumes:
+      - application/json
+      description: Proxy embeddings requests to various AI providers
+      parameters:
+      - description: Provider name (openrouter, groq)
+        in: header
+        name: X-Provider
+        type: string
+      - description: OpenAI Embeddings Request Body
+        in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: true
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: OpenAI Embeddings Proxy
+      tags:
+      - embeddings
   /v1/models:
     get:
       description: List of models for OpenAI clients with pricing info

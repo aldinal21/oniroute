@@ -71,6 +71,48 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/embeddings": {
+            "post": {
+                "description": "Proxy embeddings requests to various AI providers",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "embeddings"
+                ],
+                "summary": "OpenAI Embeddings Proxy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider name (openrouter, groq)",
+                        "name": "X-Provider",
+                        "in": "header"
+                    },
+                    {
+                        "description": "OpenAI Embeddings Request Body",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/v1/models": {
             "get": {
                 "description": "List of models for OpenAI clients with pricing info",
