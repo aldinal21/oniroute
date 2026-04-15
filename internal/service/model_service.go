@@ -57,6 +57,46 @@ func (s *modelService) fetchAndFilter() ([]domain.OpenRouterModel, []domain.Open
 	return freeModels, cheapModels, nil
 }
 
+func (s *modelService) GetEmbeddingFallbacks(category string) ([]string, error) {
+	all, err := s.repo.FetchAll()
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []string
+	for _, m := range all {
+		if !m.IsEmbeddingModel() {
+			continue
+		}
+
+		p, _ := strconv.ParseFloat(m.Pricing.Prompt, 64)
+		if category == "free" && p == 0 {
+			ids = append(ids, m.ID)
+		} else if category == "cheap" && p <= s.cfg.CheapModelLimit {
+			ids = append(ids, m.ID)
+		} else if category == "auto" {
+			// Auto: Masukkan semua yang gratis atau murah ke dalam satu list
+			// (Kita prioritaskan yang gratis nanti di handler)
+			if p <= s.cfg.CheapModelLimit {
+				ids = append(ids, m.ID)
+			}
+		}
+	}
+	
+	// Sort by popularity/score (kita gunakan logika skor yang sudah ada)
+	sort.Slice(ids, func(i, j int) bool {
+		// Cari model asli untuk scoring
+		var mi, mj domain.OpenRouterModel
+		for _, m := range all {
+			if m.ID == ids[i] { mi = m }
+			if m.ID == ids[j] { mj = m }
+		}
+		return s.calculateScore(mi) > s.calculateScore(mj)
+	})
+
+	return ids, nil
+}
+
 func (s *modelService) GetFilteredModels() ([]domain.OpenRouterModel, []domain.OpenRouterModel, error) {
 	return s.fetchAndFilter()
 }
@@ -71,16 +111,40 @@ func (s *modelService) GetAutoFallbacks(minContextLength int) ([]string, error) 
 	max := s.cfg.MaxFallbackModels
 	freeLimit := max / 2
 
+	// Prioritas: Cari model gratis dengan context yang cukup
 	for _, m := range freeModels {
 		if m.ContextLength >= minContextLength && len(ids) < freeLimit {
 			ids = append(ids, m.ID)
 		}
 	}
+	// Tambahkan model murah sebagai backup
 	for _, m := range cheapModels {
 		if m.ContextLength >= minContextLength && len(ids) < max {
 			ids = append(ids, m.ID)
 		}
 	}
+
+	// PENYELAMAT: Pastikan ada minimal satu model dengan context sangat besar di akhir (jika belum ada)
+	// Kita cari model termurah yang punya context >= 128k
+	if len(ids) > 0 {
+		hasLargeContext := false
+		for _, id := range ids {
+			for _, m := range append(freeModels, cheapModels...) {
+				if m.ID == id && m.ContextLength >= 128000 {
+					hasLargeContext = true; break
+				}
+			}
+		}
+		if !hasLargeContext {
+			for _, m := range append(freeModels, cheapModels...) {
+				if m.ContextLength >= 128000 {
+					ids = append(ids, m.ID)
+					break // Ambil satu saja sebagai penyelamat terakhir
+				}
+			}
+		}
+	}
+
 	return ids, nil
 }
 

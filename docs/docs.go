@@ -73,7 +73,7 @@ const docTemplate = `{
         },
         "/v1/embeddings": {
             "post": {
-                "description": "Proxy embeddings requests to various AI providers",
+                "description": "Proxy embeddings requests to various AI providers with auto-selection (auto, free, cheap)",
                 "consumes": [
                     "application/json"
                 ],
@@ -92,7 +92,7 @@ const docTemplate = `{
                         "in": "header"
                     },
                     {
-                        "description": "OpenAI Embeddings Request Body",
+                        "description": "Embeddings Request Body",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -105,8 +105,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/domain.EmbeddingResponse"
                         }
                     }
                 }
@@ -183,6 +182,43 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "object": {
+                    "type": "string"
+                },
+                "usage": {
+                    "$ref": "#/definitions/domain.Usage"
+                }
+            }
+        },
+        "domain.EmbeddingData": {
+            "type": "object",
+            "properties": {
+                "embedding": {
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "index": {
+                    "type": "integer"
+                },
+                "object": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain.EmbeddingResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.EmbeddingData"
+                    }
                 },
                 "model": {
                     "type": "string"

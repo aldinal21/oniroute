@@ -165,10 +165,39 @@ func (h *ProxyHandler) handleOpenRouterFallbackLoop(c echo.Context, r *http.Requ
 		// Jika kena Rate Limit atau Error dari hulu, baca log lalu lanjut loop
 		errBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		slog.Warn("Request rejected by upstream", "model", modelID, "status", resp.StatusCode, "response", string(errBody))
+		
+		errStr := string(errBody)
+		slog.Warn("Request rejected by upstream", "model", modelID, "status", resp.StatusCode, "response", errStr)
+
+		// OPSI 3: Context-Aware Fallback
+		// Jika error karena context length, kita beri tanda di log agar user/admin tau
+		// Loop akan otomatis mencoba model berikutnya yang mungkin punya context lebih besar
+		if containsContextError(errStr) {
+			slog.Info("Context length exceeded for model, trying next model in fallback list...", "failed_model", modelID)
+			// Lanjut ke iterasi berikutnya (model berikutnya di modelsToTry)
+			continue
+		}
 	}
 
-	return SendOpenAIError(c, http.StatusBadGateway, "All fallback models failed", "api_error")
+	return SendOpenAIError(c, http.StatusBadGateway, "All fallback models failed or prompt too long for all candidates", "api_error")
+}
+
+// containsContextError mengecek apakah pesan error mengandung indikasi context length exceeded
+func containsContextError(errBody string) bool {
+	lowerErr := bytes.ToLower([]byte(errBody))
+	keywords := [][]byte{
+		[]byte("context_length"),
+		[]byte("context length"),
+		[]byte("too long"),
+		[]byte("maximum context"),
+		[]byte("token limit"),
+	}
+	for _, kw := range keywords {
+		if bytes.Contains(lowerErr, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // modifyPayload dihapus karena sudah di-inline ke handleOpenRouterFallbackLoop
@@ -195,17 +224,16 @@ func (h *ProxyHandler) serveReverseProxy(w http.ResponseWriter, r *http.Request,
 
 // OniEmbeddingsHandler handles embeddings requests by bypassing to the selected provider
 // @Summary OpenAI Embeddings Proxy
-// @Description Proxy embeddings requests to various AI providers
+// @Description Proxy embeddings requests to various AI providers with auto-selection (auto, free, cheap)
 // @Tags embeddings
 // @Accept json
 // @Produce json
 // @Param X-Provider header string false "Provider name (openrouter, groq)"
-// @Param body body domain.SwaggerEmbeddingsRequest true "OpenAI Embeddings Request Body"
-// @Success 200 {object} map[string]interface{}
+// @Param body body domain.SwaggerEmbeddingsRequest true "Embeddings Request Body"
+// @Success 200 {object} domain.EmbeddingResponse
 // @Router /v1/embeddings [post]
 func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
 	r := c.Request()
-	w := c.Response().Writer
 
 	providerName := r.Header.Get("X-Provider")
 	if providerName == "" {
@@ -222,11 +250,89 @@ func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
 
 	selected, exists := providers[providerName]
 	if !exists {
-		slog.Warn("Unsupported provider requested for embeddings", "provider", providerName)
 		return SendOpenAIError(c, http.StatusBadRequest, "Provider not supported", "invalid_request_error")
 	}
 
-	h.serveReverseProxy(w, r, selected.BaseURL, selected.APIKey, providerName)
+	// Baca Body
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return SendOpenAIError(c, http.StatusBadRequest, "Failed to read request body", "invalid_request_error")
+	}
+
+	var req domain.EmbeddingsRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return SendOpenAIError(c, http.StatusBadRequest, "Invalid JSON payload", "invalid_request_error")
+	}
+
+	// LOGIKA DINAMIS: auto, free, cheap
+	targetModel := req.Model
+	isDynamic := false
+
+	if req.Model == "auto" || req.Model == "free" || req.Model == "cheap" {
+		isDynamic = true
+		models, err := h.ModelService.GetEmbeddingFallbacks(req.Model)
+		if err != nil || len(models) == 0 {
+			// Fallback jika tidak ada model otomatis, gunakan default OpenAI
+			targetModel = "openai/text-embedding-3-small"
+		} else {
+			targetModel = models[0] // Pilih yang terbaik (skor tertinggi)
+		}
+	}
+
+	// PATENKAN DIMENSI: 1024
+	// Kita set request dimensions ke 1024 (didukung Qwen3 & OpenAI 3)
+	req.Model = targetModel
+	if req.Dimensions == 0 {
+		req.Dimensions = 1024
+	}
+
+	// Kirim Request ke Provider
+	newBody, _ := json.Marshal(req)
+	targetURL := selected.BaseURL + "/v1/embeddings"
+	
+	proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
+	proxyReq.Header.Set("Content-Type", "application/json")
+	proxyReq.Header.Set("Authorization", "Bearer "+selected.APIKey)
+	
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(proxyReq)
+	if err != nil {
+		return SendOpenAIError(c, http.StatusBadGateway, "Failed to connect to provider", "api_error")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(resp.Body)
+		slog.Error("Upstream embedding error", "status", resp.StatusCode, "body", string(errBody))
+		return SendOpenAIError(c, resp.StatusCode, "Upstream provider error", "api_error")
+	}
+
+	// Jika ini model dinamis, kita harus pastikan output benar-benar 1024
+	// karena tidak semua model mematuhi parameter 'dimensions'
+	if isDynamic {
+		var embResp domain.EmbeddingResponse
+		if err := json.NewDecoder(resp.Body).Decode(&embResp); err != nil {
+			return SendOpenAIError(c, http.StatusInternalServerError, "Failed to parse provider response", "api_error")
+		}
+
+		// TRUNCATION (Pemotongan manual jika model mengirim lebih dari 1024)
+		for i := range embResp.Data {
+			if len(embResp.Data[i].Embedding) > 1024 {
+				embResp.Data[i].Embedding = embResp.Data[i].Embedding[:1024]
+			}
+		}
+		
+		return c.JSON(http.StatusOK, embResp)
+	}
+
+	// Jika bukan model dinamis, langsung teruskan responsnya (passthrough)
+	for k, vv := range resp.Header {
+		for _, v := range vv {
+			c.Response().Header().Add(k, v)
+		}
+	}
+	c.Response().WriteHeader(resp.StatusCode)
+	io.Copy(c.Response().Writer, resp.Body)
 	return nil
 }
 
@@ -250,6 +356,22 @@ func (h *ProxyHandler) OpenAIModels(c echo.Context) error {
 	data = append(data, domain.ModelItem{
 		ID:      "auto",
 		Name:    "OniRoute Auto (Best Free + Cheap Backup)",
+		Object:  "model",
+		Created: time.Now().Unix(),
+		OwnedBy: "oniroute",
+	})
+
+	// Virtual Embedding models
+	data = append(data, domain.ModelItem{
+		ID:      "oni-embedding-cheap",
+		Name:    "OniRoute Embedding Cheap (OpenAI 3-Small)",
+		Object:  "model",
+		Created: time.Now().Unix(),
+		OwnedBy: "oniroute",
+	})
+	data = append(data, domain.ModelItem{
+		ID:      "oni-embedding-free",
+		Name:    "OniRoute Embedding Free (Nomic 1.5)",
 		Object:  "model",
 		Created: time.Now().Unix(),
 		OwnedBy: "oniroute",

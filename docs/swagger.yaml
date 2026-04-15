@@ -26,6 +26,30 @@ definitions:
       usage:
         $ref: '#/definitions/domain.Usage'
     type: object
+  domain.EmbeddingData:
+    properties:
+      embedding:
+        items:
+          type: number
+        type: array
+      index:
+        type: integer
+      object:
+        type: string
+    type: object
+  domain.EmbeddingResponse:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/domain.EmbeddingData'
+        type: array
+      model:
+        type: string
+      object:
+        type: string
+      usage:
+        $ref: '#/definitions/domain.Usage'
+    type: object
   domain.Message:
     properties:
       content:
@@ -138,13 +162,14 @@ paths:
     post:
       consumes:
       - application/json
-      description: Proxy embeddings requests to various AI providers
+      description: Proxy embeddings requests to various AI providers with auto-selection
+        (auto, free, cheap)
       parameters:
       - description: Provider name (openrouter, groq)
         in: header
         name: X-Provider
         type: string
-      - description: OpenAI Embeddings Request Body
+      - description: Embeddings Request Body
         in: body
         name: body
         required: true
@@ -156,8 +181,7 @@ paths:
         "200":
           description: OK
           schema:
-            additionalProperties: true
-            type: object
+            $ref: '#/definitions/domain.EmbeddingResponse'
       summary: OpenAI Embeddings Proxy
       tags:
       - embeddings

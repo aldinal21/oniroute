@@ -40,6 +40,36 @@ func (m OpenRouterModel) IsTextModel() bool {
 	return hasTextOutput
 }
 
+// IsEmbeddingModel mengecek apakah model adalah model embedding
+func (m OpenRouterModel) IsEmbeddingModel() bool {
+	// Di OpenRouter, embedding models biasanya tidak punya 'text' di output_modalities
+	// Tapi punya modality 'text' di input. Cara termudah adalah cek ID-nya.
+	// Kita bisa kembangkan ini nanti jika OpenRouter memberikan flag khusus.
+	return m.Architecture.Modality == "text" && len(m.Architecture.OutputModalities) == 0
+}
+
+// EmbeddingsRequest adalah struktur request standar OpenAI untuk embeddings
+type EmbeddingsRequest struct {
+	Model      string      `json:"model"`
+	Input      interface{} `json:"input"`      // Bisa string atau array of string
+	Dimensions int         `json:"dimensions"` // Opsional, didukung OpenAI & Qwen
+}
+
+// EmbeddingData adalah satu item vektor dalam respons
+type EmbeddingData struct {
+	Object    string    `json:"object"`
+	Embedding []float64 `json:"embedding"`
+	Index     int       `json:"index"`
+}
+
+// EmbeddingResponse adalah struktur respons standar OpenAI untuk embeddings
+type EmbeddingResponse struct {
+	Object string          `json:"object"`
+	Data   []EmbeddingData `json:"data"`
+	Model  string          `json:"model"`
+	Usage  Usage           `json:"usage"`
+}
+
 // Message adalah satu pesan dalam percakapan chat
 type Message struct {
 	Role    string `json:"role" example:"user"`
@@ -176,4 +206,5 @@ type ModelService interface {
 	GetAutoFallbacks(minContextLength int) ([]string, error)
 	GetFreeFallbacks(minContextLength int) ([]string, error)
 	GetCheapFallbacks(minContextLength int) ([]string, error)
+	GetEmbeddingFallbacks(category string) ([]string, error)
 }

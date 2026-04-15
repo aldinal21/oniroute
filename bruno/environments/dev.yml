@@ -1,0 +1,4 @@
+name: dev
+variables:
+  - name: baseURL
+    value: http://localhost:8080
