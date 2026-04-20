@@ -264,76 +264,120 @@ func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
 		return SendOpenAIError(c, http.StatusBadRequest, "Invalid JSON payload", "invalid_request_error")
 	}
 
-	// LOGIKA DINAMIS: auto, free, cheap
-	targetModel := req.Model
-	isDynamic := false
+	// VALIDASI: Dimensions sekarang WAJIB (Required)
+	if req.Dimensions <= 0 {
+		return SendOpenAIError(c, http.StatusBadRequest, "Missing or invalid 'dimensions' parameter. This field is required by OniRoute.", "invalid_request_error")
+	}
+	if req.Dimensions > 4096 {
+		return SendOpenAIError(c, http.StatusBadRequest, "Parameter 'dimensions' is too large (max 4096).", "invalid_request_error")
+	}
+	targetDim := req.Dimensions
 
-	if req.Model == "auto" || req.Model == "free" || req.Model == "cheap" {
-		isDynamic = true
-		models, err := h.ModelService.GetEmbeddingFallbacks(req.Model)
-		if err != nil || len(models) == 0 {
-			// Fallback jika tidak ada model otomatis, gunakan default OpenAI
-			targetModel = "openai/text-embedding-3-small"
+	var modelsToTry []string
+	
+	// Map aliases
+	modelAliases := map[string]string{
+		"oni-embedding-cheap":    "cheap",
+		"oni-embedding-free":     "free",
+		"text-embedding-ada-002": "openai/text-embedding-3-small",
+	}
+
+	requestedModel := req.Model
+	if alias, exists := modelAliases[requestedModel]; exists {
+		if alias == "cheap" || alias == "free" {
+			requestedModel = alias
 		} else {
-			targetModel = models[0] // Pilih yang terbaik (skor tertinggi)
+			modelsToTry = []string{alias}
 		}
 	}
 
-	// PATENKAN DIMENSI: 1024
-	// Kita set request dimensions ke 1024 (didukung Qwen3 & OpenAI 3)
-	req.Model = targetModel
-	if req.Dimensions == 0 {
-		req.Dimensions = 1024
+	if len(modelsToTry) == 0 {
+		if requestedModel == "auto" || requestedModel == "free" || requestedModel == "cheap" {
+			modelsToTry, _ = h.ModelService.GetEmbeddingFallbacks(requestedModel)
+		} else {
+			modelsToTry = []string{requestedModel}
+		}
 	}
 
-	// Kirim Request ke Provider
-	newBody, _ := json.Marshal(req)
-	targetURL := selected.BaseURL + "/v1/embeddings"
-	
-	proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
-	proxyReq.Header.Set("Content-Type", "application/json")
-	proxyReq.Header.Set("Authorization", "Bearer "+selected.APIKey)
-	
+	if len(modelsToTry) == 0 {
+		modelsToTry = []string{"openai/text-embedding-3-small"}
+	}
+
+	// Batasi jumlah fallback sesuai .env (MAX_FALLBACK_MODELS)
+	if len(modelsToTry) > h.Config.MaxFallbackModels {
+		modelsToTry = modelsToTry[:h.Config.MaxFallbackModels]
+	}
+
+	slog.Info("Starting embedding fallback loop", "models", modelsToTry, "requested_dim", targetDim)
+
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(proxyReq)
-	if err != nil {
-		return SendOpenAIError(c, http.StatusBadGateway, "Failed to connect to provider", "api_error")
-	}
-	defer resp.Body.Close()
+	targetURL := selected.BaseURL + "/v1/embeddings"
 
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(resp.Body)
-		slog.Error("Upstream embedding error", "status", resp.StatusCode, "body", string(errBody))
-		return SendOpenAIError(c, resp.StatusCode, "Upstream provider error", "api_error")
-	}
+	for i, modelID := range modelsToTry {
+		req.Model = modelID
+		req.Dimensions = targetDim // Kirim ke provider (beberapa model support ini)
+		
+		newBody, _ := json.Marshal(req)
+		proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
+		proxyReq.Header.Set("Content-Type", "application/json")
+		proxyReq.Header.Set("Authorization", "Bearer "+selected.APIKey)
+		
+		slog.Info(fmt.Sprintf("Trying embedding model [%d/%d]: %s", i+1, len(modelsToTry), modelID))
+		resp, err := client.Do(proxyReq)
+		if err != nil {
+			slog.Warn("Embedding request failed (network)", "model", modelID, "error", err)
+			continue
+		}
 
-	// Jika ini model dinamis, kita harus pastikan output benar-benar 1024
-	// karena tidak semua model mematuhi parameter 'dimensions'
-	if isDynamic {
+		if resp.StatusCode != http.StatusOK {
+			errBody, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			slog.Warn("Upstream embedding error", "model", modelID, "status", resp.StatusCode, "body", string(errBody))
+			continue
+		}
+
+		// Decode untuk QC & Truncation
 		var embResp domain.EmbeddingResponse
 		if err := json.NewDecoder(resp.Body).Decode(&embResp); err != nil {
-			return SendOpenAIError(c, http.StatusInternalServerError, "Failed to parse provider response", "api_error")
+			resp.Body.Close()
+			continue
+		}
+		resp.Body.Close()
+
+		// --- QUALITY CONTROL (QC) ---
+		if len(embResp.Data) == 0 || len(embResp.Data[0].Embedding) == 0 {
+			slog.Warn("QC Failed: Empty embedding data", "model", modelID)
+			continue
 		}
 
-		// TRUNCATION (Pemotongan manual jika model mengirim lebih dari 1024)
-		for i := range embResp.Data {
-			if len(embResp.Data[i].Embedding) > 1024 {
-				embResp.Data[i].Embedding = embResp.Data[i].Embedding[:1024]
+		// Check for NaN/Inf (Basic QC)
+		hasInvalid := false
+		for _, data := range embResp.Data {
+			for _, val := range data.Embedding {
+				if val != val { // Is NaN
+					hasInvalid = true; break
+				}
+			}
+			if hasInvalid { break }
+		}
+		if hasInvalid {
+			slog.Warn("QC Failed: NaN detected in embedding", "model", modelID)
+			continue
+		}
+
+		// --- DYNAMIC TRUNCATION ---
+		for j := range embResp.Data {
+			if len(embResp.Data[j].Embedding) > targetDim {
+				embResp.Data[j].Embedding = embResp.Data[j].Embedding[:targetDim]
 			}
 		}
-		
+
+		// Berhasil!
+		slog.Info("Embedding success", "model", modelID, "dim", len(embResp.Data[0].Embedding))
 		return c.JSON(http.StatusOK, embResp)
 	}
 
-	// Jika bukan model dinamis, langsung teruskan responsnya (passthrough)
-	for k, vv := range resp.Header {
-		for _, v := range vv {
-			c.Response().Header().Add(k, v)
-		}
-	}
-	c.Response().WriteHeader(resp.StatusCode)
-	io.Copy(c.Response().Writer, resp.Body)
-	return nil
+	return SendOpenAIError(c, http.StatusBadGateway, "All embedding fallback models failed or returned invalid data", "api_error")
 }
 
 // OpenAIModels returns models in standard OpenAI format

@@ -98,12 +98,21 @@ definitions:
     type: object
   domain.SwaggerEmbeddingsRequest:
     properties:
+      dimensions:
+        example: 1024
+        type: integer
       input:
         example: Teks yang ingin diubah menjadi vektor embedding
         type: string
       model:
-        example: text-embedding-3-small
+        enum:
+        - auto
+        - free
+        - cheap
+        example: auto
         type: string
+    required:
+    - dimensions
     type: object
   domain.Usage:
     properties:

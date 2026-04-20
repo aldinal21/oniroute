@@ -63,36 +63,57 @@ func (s *modelService) GetEmbeddingFallbacks(category string) ([]string, error) 
 		return nil, err
 	}
 
-	var ids []string
+	var freeModels []domain.OpenRouterModel
+	var cheapModels []domain.OpenRouterModel
+
 	for _, m := range all {
 		if !m.IsEmbeddingModel() {
 			continue
 		}
-
 		p, _ := strconv.ParseFloat(m.Pricing.Prompt, 64)
-		if category == "free" && p == 0 {
-			ids = append(ids, m.ID)
-		} else if category == "cheap" && p <= s.cfg.CheapModelLimit {
-			ids = append(ids, m.ID)
-		} else if category == "auto" {
-			// Auto: Masukkan semua yang gratis atau murah ke dalam satu list
-			// (Kita prioritaskan yang gratis nanti di handler)
-			if p <= s.cfg.CheapModelLimit {
+		if p == 0 {
+			freeModels = append(freeModels, m)
+		} else if p <= s.cfg.CheapModelLimit {
+			cheapModels = append(cheapModels, m)
+		}
+	}
+	
+	// Sort both lists by score
+	s.sortBest(freeModels)
+	s.sortBest(cheapModels)
+
+	max := s.cfg.MaxFallbackModels
+	var ids []string
+
+	switch category {
+	case "free":
+		for _, m := range freeModels {
+			if len(ids) < max {
+				ids = append(ids, m.ID)
+			}
+		}
+	case "cheap":
+		for _, m := range cheapModels {
+			if len(ids) < max {
+				ids = append(ids, m.ID)
+			}
+		}
+	case "auto":
+		// Logic 50/50 Split
+		freeLimit := max / 2
+		// 1. Ambil model gratis (sampai 50% limit)
+		for _, m := range freeModels {
+			if len(ids) < freeLimit {
+				ids = append(ids, m.ID)
+			}
+		}
+		// 2. Isi sisanya dengan model murah (sampai 100% limit)
+		for _, m := range cheapModels {
+			if len(ids) < max {
 				ids = append(ids, m.ID)
 			}
 		}
 	}
-	
-	// Sort by popularity/score (kita gunakan logika skor yang sudah ada)
-	sort.Slice(ids, func(i, j int) bool {
-		// Cari model asli untuk scoring
-		var mi, mj domain.OpenRouterModel
-		for _, m := range all {
-			if m.ID == ids[i] { mi = m }
-			if m.ID == ids[j] { mj = m }
-		}
-		return s.calculateScore(mi) > s.calculateScore(mj)
-	})
 
 	return ids, nil
 }

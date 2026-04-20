@@ -296,14 +296,26 @@
         },
         "domain.SwaggerEmbeddingsRequest": {
             "type": "object",
+            "required": [
+                "dimensions"
+            ],
             "properties": {
+                "dimensions": {
+                    "type": "integer",
+                    "example": 1024
+                },
                 "input": {
                     "type": "string",
                     "example": "Teks yang ingin diubah menjadi vektor embedding"
                 },
                 "model": {
                     "type": "string",
-                    "example": "text-embedding-3-small"
+                    "enum": [
+                        "auto",
+                        "free",
+                        "cheap"
+                    ],
+                    "example": "auto"
                 }
             }
         },

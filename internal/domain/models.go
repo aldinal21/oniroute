@@ -97,8 +97,9 @@ type SwaggerChatRequest struct {
 
 // SwaggerEmbeddingsRequest digunakan HANYA untuk tampilan dokumentasi antarmuka Swagger
 type SwaggerEmbeddingsRequest struct {
-	Model string `json:"model" example:"text-embedding-3-small"`
-	Input string `json:"input" example:"Teks yang ingin diubah menjadi vektor embedding"`
+	Model      string `json:"model" example:"auto" enums:"auto,free,cheap"`
+	Input      string `json:"input" example:"Teks yang ingin diubah menjadi vektor embedding"`
+	Dimensions int    `json:"dimensions" example:"1024" validate:"required"`
 }
 
 // UnmarshalJSON custom unmarshaler untuk menjaga tipe data asli sekaligus menangkap unmapped properties
