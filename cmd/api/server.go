@@ -39,6 +39,7 @@ func NewServer(cfg *config.Config, svc domain.ModelService, handler *handlers.Pr
 	e.POST("/v1/embeddings", handler.OniEmbeddingsHandler)
 	e.GET("/v1/models", handler.OpenAIModels)
 	e.GET("/v1/models/oni", handler.GetModels)
+	e.GET("/v1/models/fallbacks", handler.GetFallbacks)
 	e.GET("/swagger/*", echoSwagger.WrapHandler)
 
 	return &Server{

@@ -6,7 +6,7 @@
         "contact": {},
         "version": "1.0"
     },
-    "host": "localhost:8080",
+    "host": "localhost:10000",
     "basePath": "/",
     "paths": {
         "/ping": {
@@ -125,6 +125,26 @@
                 }
             }
         },
+        "/v1/models/fallbacks": {
+            "get": {
+                "description": "Real-time visibility into who is currently \"on duty\" for each category",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "models"
+                ],
+                "summary": "Get Live Fallback Chains",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.SwaggerFallbackResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/models/oni": {
             "get": {
                 "description": "Get newest free and cheap models from OpenRouter",
@@ -222,6 +242,23 @@
                 },
                 "usage": {
                     "$ref": "#/definitions/domain.Usage"
+                }
+            }
+        },
+        "domain.FallbackPlan": {
+            "type": "object",
+            "properties": {
+                "cheap": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "free": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -330,6 +367,65 @@
                 },
                 "total_tokens": {
                     "type": "integer"
+                }
+            }
+        },
+        "handlers.SwaggerFallbackResponse": {
+            "type": "object",
+            "properties": {
+                "chat": {
+                    "type": "object",
+                    "properties": {
+                        "auto": {
+                            "$ref": "#/definitions/domain.FallbackPlan"
+                        },
+                        "cheap": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "free": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "embeddings": {
+                    "type": "object",
+                    "properties": {
+                        "auto": {
+                            "$ref": "#/definitions/domain.FallbackPlan"
+                        },
+                        "cheap": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "free": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "system": {
+                    "type": "object",
+                    "properties": {
+                        "max_embedding_price_limit": {
+                            "type": "number"
+                        },
+                        "max_fallbacks": {
+                            "type": "integer"
+                        },
+                        "max_price_limit": {
+                            "type": "number"
+                        }
+                    }
                 }
             }
         }

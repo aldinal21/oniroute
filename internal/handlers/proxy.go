@@ -17,6 +17,9 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+// SwaggerFallbackResponse is an alias for the domain struct to help documentation generation
+type SwaggerFallbackResponse = domain.SwaggerFallbackResponse
+
 // SendOpenAIError mengirimkan response HTTP error dengan format JSON standar OpenAI
 func SendOpenAIError(c echo.Context, status int, message string, errType string) error {
 	var openAIError domain.OpenAIErrorFormat
@@ -95,19 +98,23 @@ func (h *ProxyHandler) handleOpenRouterFallbackLoop(c echo.Context, r *http.Requ
 		estimatedTokens = 4000
 	}
 
-	var modelsToTry []string
+	var plan *domain.FallbackPlan
 	var errFetch error
 
 	switch req.Model {
 	case "auto":
-		modelsToTry, errFetch = h.ModelService.GetAutoFallbacks(estimatedTokens)
+		plan, errFetch = h.ModelService.GetAutoFallbacks(estimatedTokens)
 	case "free":
-		modelsToTry, errFetch = h.ModelService.GetFreeFallbacks(estimatedTokens)
+		var ids []string
+		ids, errFetch = h.ModelService.GetFreeFallbacks(estimatedTokens)
+		plan = &domain.FallbackPlan{Free: ids}
 	case "cheap":
-		modelsToTry, errFetch = h.ModelService.GetCheapFallbacks(estimatedTokens)
+		var ids []string
+		ids, errFetch = h.ModelService.GetCheapFallbacks(estimatedTokens)
+		plan = &domain.FallbackPlan{Cheap: ids}
 	default:
-		// Jika model custom, coba 1 kali saja tanpa loop fallback
-		modelsToTry = []string{req.Model}
+		// Jika model custom, coba 1 kali saja
+		plan = &domain.FallbackPlan{Cheap: []string{req.Model}}
 	}
 
 	if errFetch != nil {
@@ -115,71 +122,87 @@ func (h *ProxyHandler) handleOpenRouterFallbackLoop(c echo.Context, r *http.Requ
 		return SendOpenAIError(c, http.StatusInternalServerError, "Failed to fetch model list from provider", "api_error")
 	}
 
-	if len(modelsToTry) == 0 {
-		slog.Warn("No fallback models found", "est_tokens", estimatedTokens)
-		return SendOpenAIError(c, http.StatusBadRequest, "Prompt is too large for any available models", "invalid_request_error")
+	// Flatten models for logging only
+	slog.Info("Starting fallback plan", "free", len(plan.Free), "cheap", len(plan.Cheap))
+
+	targetURL := baseURL + "/v1/chat/completions"
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	// 1. Coba daftar FREE
+	for i, modelID := range plan.Free {
+		errStr, success := h.tryModel(c, &req, modelID, targetURL, apiKey, client, i+1, len(plan.Free))
+		if success {
+			return nil
+		}
+
+		// STRATEGIC SKIP: Jika kena Quota Exceeded di model FREE, langsung loncat ke daftar CHEAP
+		if isQuotaError(errStr) {
+			slog.Warn("Free quota detected, skipping directly to cheap models...", "reason", errStr)
+			break
+		}
+
+		if containsContextError(errStr) {
+			slog.Info("Context length exceeded for free model, trying next...", "model", modelID)
+			continue
+		}
 	}
 
-	slog.Info("Starting fallback loop", "models_count", len(modelsToTry), "targets", modelsToTry)
-
-	// Pastikan URL menyertakan /v1 sesuai dengan rute masuk klien
-	targetURL := baseURL + "/v1/chat/completions"
-	client := &http.Client{Timeout: 60 * time.Second} // Max 60 detik per request
-
-	for i, modelID := range modelsToTry {
-		req.Model = modelID
-		newBody, _ := json.Marshal(&req)
-
-		proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
-		proxyReq.Header.Set("Content-Type", "application/json")
-		proxyReq.Header.Set("Authorization", "Bearer "+apiKey)
-		proxyReq.Header.Set("HTTP-Referer", "https://onimono.com")
-		proxyReq.Header.Set("X-Title", "OniRoute Gateway")
-
-		slog.Info(fmt.Sprintf("Trying model [%d/%d]: %s", i+1, len(modelsToTry), modelID))
-		
-		resp, err := client.Do(proxyReq)
-		if err != nil {
-			slog.Warn("Request failed (network)", "model", modelID, "error", err)
-			continue // Coba model berikutnya
+	// 2. Coba daftar CHEAP
+	for i, modelID := range plan.Cheap {
+		errStr, success := h.tryModel(c, &req, modelID, targetURL, apiKey, client, i+1, len(plan.Cheap))
+		if success {
+			return nil
 		}
 
-		// Jika status 200 OK (Berhasil)
-		if resp.StatusCode == http.StatusOK {
-			defer resp.Body.Close()
-			// Salin header ke client
-			for k, vv := range resp.Header {
-				for _, v := range vv {
-					c.Response().Header().Add(k, v)
-				}
-			}
-			c.Response().WriteHeader(http.StatusOK)
-			_, err = io.Copy(c.Response().Writer, resp.Body)
-			if err == nil {
-				slog.Info("Request success", "model", modelID)
-				return nil // Berhenti loop, berhasil
-			}
-			return err
-		}
-
-		// Jika kena Rate Limit atau Error dari hulu, baca log lalu lanjut loop
-		errBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		
-		errStr := string(errBody)
-		slog.Warn("Request rejected by upstream", "model", modelID, "status", resp.StatusCode, "response", errStr)
-
-		// OPSI 3: Context-Aware Fallback
-		// Jika error karena context length, kita beri tanda di log agar user/admin tau
-		// Loop akan otomatis mencoba model berikutnya yang mungkin punya context lebih besar
 		if containsContextError(errStr) {
-			slog.Info("Context length exceeded for model, trying next model in fallback list...", "failed_model", modelID)
-			// Lanjut ke iterasi berikutnya (model berikutnya di modelsToTry)
+			slog.Info("Context length exceeded for cheap model, trying next...", "model", modelID)
 			continue
 		}
 	}
 
 	return SendOpenAIError(c, http.StatusBadGateway, "All fallback models failed or prompt too long for all candidates", "api_error")
+}
+
+// tryModel mengeksekusi request ke provider dan menangani hasilnya.
+// Mengembalikan error body (jika gagal) dan status success (boolean).
+func (h *ProxyHandler) tryModel(c echo.Context, req *domain.ChatCompletionRequest, modelID, targetURL, apiKey string, client *http.Client, index, total int) (string, bool) {
+	req.Model = modelID
+	newBody, _ := json.Marshal(req)
+
+	proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
+	proxyReq.Header.Set("Content-Type", "application/json")
+	proxyReq.Header.Set("Authorization", "Bearer "+apiKey)
+	proxyReq.Header.Set("HTTP-Referer", "https://onimono.com")
+	proxyReq.Header.Set("X-Title", "OniRoute Gateway")
+
+	slog.Info(fmt.Sprintf("Trying model [%d/%d]: %s", index, total, modelID))
+	resp, err := client.Do(proxyReq)
+	if err != nil {
+		slog.Warn("Request failed (network)", "model", modelID, "error", err)
+		return err.Error(), false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		// Salin header ke client
+		for k, vv := range resp.Header {
+			for _, v := range vv {
+				c.Response().Header().Add(k, v)
+			}
+		}
+		c.Response().WriteHeader(http.StatusOK)
+		_, err = io.Copy(c.Response().Writer, resp.Body)
+		if err == nil {
+			slog.Info("Request success", "model", modelID)
+			return "", true
+		}
+		return err.Error(), false
+	}
+
+	errBody, _ := io.ReadAll(resp.Body)
+	errStr := string(errBody)
+	slog.Warn("Request rejected by upstream", "model", modelID, "status", resp.StatusCode, "response", errStr)
+	return errStr, false
 }
 
 // containsContextError mengecek apakah pesan error mengandung indikasi context length exceeded
@@ -200,8 +223,23 @@ func containsContextError(errBody string) bool {
 	return false
 }
 
-// modifyPayload dihapus karena sudah di-inline ke handleOpenRouterFallbackLoop
+func isQuotaError(errBody string) bool {
+	lowerErr := bytes.ToLower([]byte(errBody))
+	keywords := [][]byte{
+		[]byte("quota exceeded"),
+		[]byte("insufficient credits"),
+		[]byte("credit limit"),
+		[]byte("insufficient balance"),
+	}
+	for _, kw := range keywords {
+		if bytes.Contains(lowerErr, kw) {
+			return true
+		}
+	}
+	return false
+}
 
+// modifyPayload dihapus karena sudah di-inline ke handleOpenRouterFallbackLoop
 
 func (h *ProxyHandler) serveReverseProxy(w http.ResponseWriter, r *http.Request, baseURL, apiKey, providerName string) {
 	target, _ := url.Parse(baseURL)
@@ -273,76 +311,85 @@ func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
 	}
 	targetDim := req.Dimensions
 
-	var modelsToTry []string
-	
+	var plan *domain.FallbackPlan
+
 	// Map aliases
 	modelAliases := map[string]string{
-		"oni-embedding-cheap":    "cheap",
-		"oni-embedding-free":     "free",
-		"text-embedding-ada-002": "openai/text-embedding-3-small",
+		"oni-embedding-cheap": "cheap",
+		"oni-embedding-free":  "free",
 	}
 
 	requestedModel := req.Model
 	if alias, exists := modelAliases[requestedModel]; exists {
-		if alias == "cheap" || alias == "free" {
-			requestedModel = alias
-		} else {
-			modelsToTry = []string{alias}
-		}
+		requestedModel = alias
 	}
 
-	if len(modelsToTry) == 0 {
-		if requestedModel == "auto" || requestedModel == "free" || requestedModel == "cheap" {
-			modelsToTry, _ = h.ModelService.GetEmbeddingFallbacks(requestedModel)
-		} else {
-			modelsToTry = []string{requestedModel}
-		}
+	if requestedModel == "auto" || requestedModel == "free" || requestedModel == "cheap" {
+		plan, _ = h.ModelService.GetEmbeddingFallbacks(requestedModel)
+	} else {
+		plan = &domain.FallbackPlan{Cheap: []string{requestedModel}}
 	}
 
-	if len(modelsToTry) == 0 {
-		modelsToTry = []string{"openai/text-embedding-3-small"}
+	if plan == nil || (len(plan.Free) == 0 && len(plan.Cheap) == 0) {
+		plan, _ = h.ModelService.GetEmbeddingFallbacks("auto")
 	}
 
 	// Batasi jumlah fallback sesuai .env (MAX_FALLBACK_MODELS)
-	if len(modelsToTry) > h.Config.MaxFallbackModels {
-		modelsToTry = modelsToTry[:h.Config.MaxFallbackModels]
+	if len(plan.Free) > h.Config.MaxFallbackModels {
+		plan.Free = plan.Free[:h.Config.MaxFallbackModels]
+	}
+	if len(plan.Cheap) > h.Config.MaxFallbackModels {
+		plan.Cheap = plan.Cheap[:h.Config.MaxFallbackModels]
 	}
 
-	slog.Info("Starting embedding fallback loop", "models", modelsToTry, "requested_dim", targetDim)
+	slog.Info("Starting embedding fallback plan", "free", len(plan.Free), "cheap", len(plan.Cheap), "requested_dim", targetDim)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	targetURL := selected.BaseURL + "/v1/embeddings"
+	mismatchCount := 0
 
-	for i, modelID := range modelsToTry {
+	// Gabungkan list untuk loop embedding (Embedding pakai sequential trial saja, tapi sadar Quota)
+	// Kita prioritaskan Free lalu Cheap
+	allToTry := append(plan.Free, plan.Cheap...)
+
+	for i, modelID := range allToTry {
 		req.Model = modelID
 		req.Dimensions = targetDim // Kirim ke provider (beberapa model support ini)
-		
+
 		newBody, _ := json.Marshal(req)
 		proxyReq, _ := http.NewRequest(http.MethodPost, targetURL, bytes.NewBuffer(newBody))
 		proxyReq.Header.Set("Content-Type", "application/json")
 		proxyReq.Header.Set("Authorization", "Bearer "+selected.APIKey)
-		
-		slog.Info(fmt.Sprintf("Trying embedding model [%d/%d]: %s", i+1, len(modelsToTry), modelID))
+
+		slog.Info(fmt.Sprintf("Trying embedding model [%d/%d]: %s", i+1, len(allToTry), modelID))
 		resp, err := client.Do(proxyReq)
 		if err != nil {
 			slog.Warn("Embedding request failed (network)", "model", modelID, "error", err)
 			continue
 		}
 
+		errBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
 		if resp.StatusCode != http.StatusOK {
-			errBody, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			slog.Warn("Upstream embedding error", "model", modelID, "status", resp.StatusCode, "body", string(errBody))
+			errStr := string(errBody)
+			slog.Warn("Upstream embedding error", "model", modelID, "status", resp.StatusCode, "body", errStr)
+
+			// STRATEGIC SKIP (Khusus Embedding juga kalau mau agresif)
+			if isQuotaError(errStr) && i < len(plan.Free) {
+				slog.Warn("Free embedding quota detected, jumping to cheap models...")
+				// Lompati sisa model Free
+				i = len(plan.Free) - 1
+				continue
+			}
 			continue
 		}
 
-		// Decode untuk QC & Truncation
+		// Decode untuk QC & Truncation (dari errBody yang sudah dibaca)
 		var embResp domain.EmbeddingResponse
-		if err := json.NewDecoder(resp.Body).Decode(&embResp); err != nil {
-			resp.Body.Close()
+		if err := json.Unmarshal(errBody, &embResp); err != nil {
 			continue
 		}
-		resp.Body.Close()
 
 		// --- QUALITY CONTROL (QC) ---
 		if len(embResp.Data) == 0 || len(embResp.Data[0].Embedding) == 0 {
@@ -350,31 +397,35 @@ func (h *ProxyHandler) OniEmbeddingsHandler(c echo.Context) error {
 			continue
 		}
 
-		// Check for NaN/Inf (Basic QC)
-		hasInvalid := false
-		for _, data := range embResp.Data {
-			for _, val := range data.Embedding {
-				if val != val { // Is NaN
-					hasInvalid = true; break
-				}
-			}
-			if hasInvalid { break }
-		}
-		if hasInvalid {
-			slog.Warn("QC Failed: NaN detected in embedding", "model", modelID)
-			continue
-		}
-
-		// --- DYNAMIC TRUNCATION ---
+		// --- DYNAMIC DIMENSIONS (QC & Truncation) ---
+		isDimMismatch := false
 		for j := range embResp.Data {
-			if len(embResp.Data[j].Embedding) > targetDim {
+			currentDim := len(embResp.Data[j].Embedding)
+			if currentDim < targetDim {
+				slog.Warn("QC Failed: Model dimension too small", "model", modelID, "got", currentDim, "required", targetDim)
+				isDimMismatch = true
+				break
+			}
+			if currentDim > targetDim {
 				embResp.Data[j].Embedding = embResp.Data[j].Embedding[:targetDim]
 			}
+		}
+
+		if isDimMismatch {
+			mismatchCount++
+			continue
 		}
 
 		// Berhasil!
 		slog.Info("Embedding success", "model", modelID, "dim", len(embResp.Data[0].Embedding))
 		return c.JSON(http.StatusOK, embResp)
+	}
+
+	// Jika sampai sini berarti semua model gagal
+	if mismatchCount > 0 && mismatchCount == len(allToTry) {
+		return SendOpenAIError(c, http.StatusBadRequest,
+			fmt.Sprintf("Requested dimensions (%d) exceed the native capacity of all available models in the fallback pool. Tip: Try 1024 or 1536 for better compatibility.", targetDim),
+			"invalid_request_error")
 	}
 
 	return SendOpenAIError(c, http.StatusBadGateway, "All embedding fallback models failed or returned invalid data", "api_error")
@@ -459,7 +510,7 @@ func (h *ProxyHandler) GetModels(c echo.Context) error {
 		slog.Error("Failed to fetch models", "error", err)
 		return SendOpenAIError(c, http.StatusInternalServerError, "Failed to fetch models from OpenRouter", "api_error")
 	}
-	
+
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"free":  free,
 		"cheap": cheap,
@@ -473,4 +524,41 @@ func (h *ProxyHandler) GetModels(c echo.Context) error {
 // @Router /ping [get]
 func (h *ProxyHandler) HealthCheck(c echo.Context) error {
 	return c.String(http.StatusOK, "OniRoute is Online! 👹")
+}
+
+// GetFallbacks returns the live fallback chains for chat and embeddings
+// @Summary Get Live Fallback Chains
+// @Description Real-time visibility into who is currently "on duty" for each category
+// @Tags models
+// @Produce json
+// @Success 200 {object} SwaggerFallbackResponse
+// @Router /v1/models/fallbacks [get]
+func (h *ProxyHandler) GetFallbacks(c echo.Context) error {
+	// Embedding Fallbacks
+	embAuto, _ := h.ModelService.GetEmbeddingFallbacks("auto")
+	embFree, _ := h.ModelService.GetEmbeddingFallbacks("free")
+	embCheap, _ := h.ModelService.GetEmbeddingFallbacks("cheap")
+
+	// Chat Fallbacks (using 8k context as standard baseline for debug)
+	chatAuto, _ := h.ModelService.GetAutoFallbacks(8000)
+	chatFree, _ := h.ModelService.GetFreeFallbacks(8000)
+	chatCheap, _ := h.ModelService.GetCheapFallbacks(8000)
+
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"embeddings": map[string]interface{}{
+			"free":  embFree.Free,
+			"cheap": embCheap.Cheap,
+			"auto":  embAuto,
+		},
+		"chat": map[string]interface{}{
+			"free":  chatFree,
+			"cheap": chatCheap,
+			"auto":  chatAuto,
+		},
+		"system": map[string]interface{}{
+			"max_price_limit":           h.Config.PricePer1M,
+			"max_embedding_price_limit": h.Config.PriceEmbeddingPer1M,
+			"max_fallbacks":             h.Config.MaxFallbackModels,
+		},
+	})
 }

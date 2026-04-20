@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 )
 
 // OpenRouterModel merepresentasikan data mentah dari provider
@@ -42,10 +43,25 @@ func (m OpenRouterModel) IsTextModel() bool {
 
 // IsEmbeddingModel mengecek apakah model adalah model embedding
 func (m OpenRouterModel) IsEmbeddingModel() bool {
-	// Di OpenRouter, embedding models biasanya tidak punya 'text' di output_modalities
-	// Tapi punya modality 'text' di input. Cara termudah adalah cek ID-nya.
-	// Kita bisa kembangkan ini nanti jika OpenRouter memberikan flag khusus.
-	return m.Architecture.Modality == "text" && len(m.Architecture.OutputModalities) == 0
+	// 1. Cek sinyal arsitektur yang sangat spesifik (Matryoshka/standard embeddings)
+	for _, om := range m.Architecture.OutputModalities {
+		if om == "embeddings" {
+			return true
+		}
+	}
+
+	// 2. Cek Modality string (multimodal text+image -> embeddings)
+	if strings.Contains(strings.ToLower(m.Architecture.Modality), "embeddings") {
+		return true
+	}
+
+	// 3. Pengecekan berbasis arsitektur lama (text only, no output modalities)
+	isEmbArch := m.Architecture.Modality == "text" && len(m.Architecture.OutputModalities) == 0
+
+	// 4. Pengecekan berbasis ID (Failsafe)
+	isEmbID := strings.Contains(strings.ToLower(m.ID), "embed")
+
+	return isEmbArch || isEmbID
 }
 
 // EmbeddingsRequest adalah struktur request standar OpenAI untuk embeddings
@@ -196,6 +212,31 @@ type ModelItem struct {
 	Name    string `json:"name,omitempty"`
 }
 
+// FallbackPlan merepresentasikan strategi cadangan kategori-sadar (category-aware)
+type FallbackPlan struct {
+	Free  []string `json:"free"`
+	Cheap []string `json:"cheap"`
+}
+
+// SwaggerFallbackResponse merepresentasikan struktur data untuk Diagnostic API
+type SwaggerFallbackResponse struct {
+	Embeddings struct {
+		Free  []string      `json:"free"`
+		Cheap []string      `json:"cheap"`
+		Auto  *FallbackPlan `json:"auto"`
+	} `json:"embeddings"`
+	Chat struct {
+		Free  []string      `json:"free"`
+		Cheap []string      `json:"cheap"`
+		Auto  *FallbackPlan `json:"auto"`
+	} `json:"chat"`
+	System struct {
+		MaxPriceLimit          float64 `json:"max_price_limit"`
+		MaxEmbeddingPriceLimit float64 `json:"max_embedding_price_limit"`
+		MaxFallbacks           int     `json:"max_fallbacks"`
+	} `json:"system"`
+}
+
 // ModelRepository adalah interface untuk berinteraksi dengan OpenRouter API
 type ModelRepository interface {
 	FetchAll() ([]OpenRouterModel, error)
@@ -204,8 +245,8 @@ type ModelRepository interface {
 // ModelService adalah interface untuk logika bisnis model management
 type ModelService interface {
 	GetFilteredModels() (free []OpenRouterModel, cheap []OpenRouterModel, err error)
-	GetAutoFallbacks(minContextLength int) ([]string, error)
+	GetAutoFallbacks(minContextLength int) (*FallbackPlan, error)
 	GetFreeFallbacks(minContextLength int) ([]string, error)
 	GetCheapFallbacks(minContextLength int) ([]string, error)
-	GetEmbeddingFallbacks(category string) ([]string, error)
+	GetEmbeddingFallbacks(category string) (*FallbackPlan, error)
 }

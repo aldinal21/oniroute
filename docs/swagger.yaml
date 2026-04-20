@@ -50,6 +50,17 @@ definitions:
       usage:
         $ref: '#/definitions/domain.Usage'
     type: object
+  domain.FallbackPlan:
+    properties:
+      cheap:
+        items:
+          type: string
+        type: array
+      free:
+        items:
+          type: string
+        type: array
+    type: object
   domain.Message:
     properties:
       content:
@@ -123,7 +134,45 @@ definitions:
       total_tokens:
         type: integer
     type: object
-host: localhost:8080
+  handlers.SwaggerFallbackResponse:
+    properties:
+      chat:
+        properties:
+          auto:
+            $ref: '#/definitions/domain.FallbackPlan'
+          cheap:
+            items:
+              type: string
+            type: array
+          free:
+            items:
+              type: string
+            type: array
+        type: object
+      embeddings:
+        properties:
+          auto:
+            $ref: '#/definitions/domain.FallbackPlan'
+          cheap:
+            items:
+              type: string
+            type: array
+          free:
+            items:
+              type: string
+            type: array
+        type: object
+      system:
+        properties:
+          max_embedding_price_limit:
+            type: number
+          max_fallbacks:
+            type: integer
+          max_price_limit:
+            type: number
+        type: object
+    type: object
+host: localhost:10000
 info:
   contact: {}
   description: AI Proxy Gateway with dynamic model filtering and OpenAI compatibility.
@@ -205,6 +254,19 @@ paths:
           schema:
             $ref: '#/definitions/domain.ModelListResponse'
       summary: OpenAI Compatible Models List
+      tags:
+      - models
+  /v1/models/fallbacks:
+    get:
+      description: Real-time visibility into who is currently "on duty" for each category
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.SwaggerFallbackResponse'
+      summary: Get Live Fallback Chains
       tags:
       - models
   /v1/models/oni:

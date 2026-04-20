@@ -20,7 +20,7 @@ import (
 // @title OniRoute Gateway API
 // @version 1.0
 // @description AI Proxy Gateway with dynamic model filtering and OpenAI compatibility.
-// @host localhost:8080
+// @host localhost:10000
 // @BasePath /
 func main() {
 	logger.Init()

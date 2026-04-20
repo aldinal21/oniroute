@@ -131,6 +131,26 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/models/fallbacks": {
+            "get": {
+                "description": "Real-time visibility into who is currently \"on duty\" for each category",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "models"
+                ],
+                "summary": "Get Live Fallback Chains",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.SwaggerFallbackResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/models/oni": {
             "get": {
                 "description": "Get newest free and cheap models from OpenRouter",
@@ -228,6 +248,23 @@ const docTemplate = `{
                 },
                 "usage": {
                     "$ref": "#/definitions/domain.Usage"
+                }
+            }
+        },
+        "domain.FallbackPlan": {
+            "type": "object",
+            "properties": {
+                "cheap": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "free": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -338,6 +375,65 @@ const docTemplate = `{
                     "type": "integer"
                 }
             }
+        },
+        "handlers.SwaggerFallbackResponse": {
+            "type": "object",
+            "properties": {
+                "chat": {
+                    "type": "object",
+                    "properties": {
+                        "auto": {
+                            "$ref": "#/definitions/domain.FallbackPlan"
+                        },
+                        "cheap": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "free": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "embeddings": {
+                    "type": "object",
+                    "properties": {
+                        "auto": {
+                            "$ref": "#/definitions/domain.FallbackPlan"
+                        },
+                        "cheap": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "free": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "system": {
+                    "type": "object",
+                    "properties": {
+                        "max_embedding_price_limit": {
+                            "type": "number"
+                        },
+                        "max_fallbacks": {
+                            "type": "integer"
+                        },
+                        "max_price_limit": {
+                            "type": "number"
+                        }
+                    }
+                }
+            }
         }
     }
 }`
@@ -345,7 +441,7 @@ const docTemplate = `{
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
-	Host:             "localhost:8080",
+	Host:             "localhost:10000",
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "OniRoute Gateway API",
